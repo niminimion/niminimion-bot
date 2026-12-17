@@ -142,6 +142,58 @@ class EndToEnd(unittest.TestCase):
                                                     FakeLLM("I refuse."), self.c))
 
 
+class FreeMode(unittest.TestCase):
+    def cfg(self, **env):
+        import os
+        keys = ["LLM_MODE", "TOURNAMENTS", "RESEARCH_MODEL", "FORECAST_MODELS", "MAX_QUESTIONS"]
+        old = {k: os.environ.pop(k, None) for k in keys}
+        try:
+            os.environ.update(env)
+            return botmain.cfg()
+        finally:
+            for k in keys:
+                os.environ.pop(k, None)
+                if old[k] is not None:
+                    os.environ[k] = old[k]
+
+    def test_auto_detects_tier(self):
+        c = self.cfg()
+        self.assertEqual(botmain.resolve_mode(c, {"is_free_tier": True}), "free")
+        self.assertEqual(botmain.resolve_mode(c, {}), "free")  # unknown -> safe side
+        self.assertEqual(botmain.resolve_mode(c, {"is_free_tier": False}), "paid")
+        self.assertEqual(botmain.resolve_mode(self.cfg(LLM_MODE="paid"), {}), "paid")
+
+    def test_free_defaults(self):
+        c = botmain.apply_free_mode(self.cfg())
+        self.assertTrue(all(m.endswith(":free") for m in [c["research_model"], *c["forecast_models"]]))
+        self.assertEqual(c["tournaments"], ["minibench"])
+        self.assertLessEqual(c["max_questions"] * (1 + len(c["forecast_models"])), 50)
+
+    def test_free_refuses_paid_override(self):
+        with self.assertRaises(SystemExit):
+            botmain.apply_free_mode(self.cfg(FORECAST_MODELS="anthropic/claude-opus-5.5"))
+
+    def test_keeps_explicit_tournament(self):
+        c = botmain.apply_free_mode(self.cfg(TOURNAMENTS="bot-testing-area"))
+        self.assertEqual(c["tournaments"], ["bot-testing-area"])
+
+    def test_exhausted_skips_asknews(self):
+        class Spent(FakeLLM):
+            exhausted = True
+
+        class News:
+            called = False
+
+            def latest(self, *a, **k):
+                News.called = True
+                return "x"
+        q = {"title": "T", "description": "D", "resolution_criteria": "R", "fine_print": "",
+             "type": "binary"}
+        self.assertIsNone(botmain.forecast_question(q, Spent("Probability: 5%"),
+                                                    EndToEnd.c, News()))
+        self.assertFalse(News.called)
+
+
 if __name__ == "__main__":
     unittest.main()
 

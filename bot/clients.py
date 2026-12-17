@@ -9,6 +9,7 @@ import urllib.request
 
 METACULUS = "https://www.metaculus.com/api"
 OPENROUTER = "https://openrouter.ai/api/v1/chat/completions"
+OPENROUTER_KEY = "https://openrouter.ai/api/v1/key"
 UA = "niminimion-forecast-bot/0.1 (+https://www.metaculus.com/futureeval/)"
 
 
@@ -92,12 +93,28 @@ class OpenRouter:
     def __init__(self, key: str):
         self.h = {"Authorization": f"Bearer {key}"}
         self.cost = 0.0
+        self.calls = 0
+        self.exhausted = False  # set after a final 429 (e.g. free-model daily cap)
+
+    def key_info(self):
+        """GET /api/v1/key -> {"is_free_tier": bool, "limit": ..., ...} ({} on failure)."""
+        try:
+            return _request(OPENROUTER_KEY, headers=self.h, timeout=30, retries=2).get("data") or {}
+        except Exception as e:  # noqa: BLE001 - detection must never crash the run
+            print(f"  ! could not read OpenRouter key info: {e}")
+            return {}
 
     def chat(self, model, prompt, temperature=0.7, max_tokens=6000):
         body = {"model": model, "temperature": temperature, "max_tokens": max_tokens,
                 "messages": [{"role": "user", "content": prompt}],
                 "usage": {"include": True}}
-        r = _request(OPENROUTER, method="POST", headers=self.h, body=body)
+        self.calls += 1
+        try:
+            r = _request(OPENROUTER, method="POST", headers=self.h, body=body)
+        except RuntimeError as e:
+            if " 429" in str(e):
+                self.exhausted = True
+            raise
         self.cost += float((r.get("usage") or {}).get("cost") or 0)
         msg = r["choices"][0]["message"]
         return msg.get("content") or ""

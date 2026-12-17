@@ -23,6 +23,16 @@ PCTS = [5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 95]
 # questions, so dry runs are only allowed on the unscored testing area.
 SAFE_TEST_TOURNAMENTS = {"bot-testing-area", "32977"}
 
+# Free mode: used while we only have a personal OpenRouter key that never bought
+# credits (no Metaculus-donated credits yet). Only ':free' models, so the run can
+# never cost money. OpenRouter caps such keys at 50 requests/day and 20/min
+# (https://openrouter.ai/docs/api-reference/limits); one question = 4 requests.
+FREE_RESEARCH_MODEL = "z-ai/glm-5.3:free"
+FREE_FORECAST_MODELS = ["z-ai/glm-5.3:free", "nvidia/nemotron-3-ultra-550b-a55b:free",
+                        "z-ai/glm-5.3:free"]
+FREE_TOURNAMENTS = ["minibench"]
+FREE_MAX_QUESTIONS = 10
+
 
 def env(name, default=""):
     # GitHub passes unset repository variables as empty strings -> use default
@@ -31,6 +41,11 @@ def env(name, default=""):
 
 def cfg():
     return {
+        "llm_mode": env("LLM_MODE", "auto").lower(),  # auto | free | paid
+        "tournaments_set": bool(env("TOURNAMENTS")),
+        "research_set": bool(env("RESEARCH_MODEL")),
+        "models_set": bool(env("FORECAST_MODELS")),
+        "questions_set": bool(env("MAX_QUESTIONS")),
         "tournaments": [t for t in env("TOURNAMENTS", "minibench,33121").split(",") if t],
         "research_model": env("RESEARCH_MODEL", "google/gemini-3.7-flash:online"),
         "forecast_models": [m for m in env(
@@ -43,6 +58,29 @@ def cfg():
         "max_questions": int(env("MAX_QUESTIONS", "15")),
         "max_cost": float(env("MAX_RUN_COST_USD", "5")),
     }
+
+
+def resolve_mode(c, key_info):
+    """auto -> free unless OpenRouter says this key's account has bought credits."""
+    if c["llm_mode"] in ("free", "paid"):
+        return c["llm_mode"]
+    return "paid" if key_info.get("is_free_tier") is False else "free"
+
+
+def apply_free_mode(c):
+    """Switch to ':free' models; refuse any configured model that could cost money."""
+    if not c["research_set"]:
+        c["research_model"] = FREE_RESEARCH_MODEL
+    if not c["models_set"]:
+        c["forecast_models"] = list(FREE_FORECAST_MODELS)
+    if not c["tournaments_set"]:
+        c["tournaments"] = list(FREE_TOURNAMENTS)
+    if not c["questions_set"]:
+        c["max_questions"] = FREE_MAX_QUESTIONS
+    paid = [m for m in [c["research_model"], *c["forecast_models"]] if not m.endswith(":free")]
+    if paid:
+        sys.exit(f"free mode: refusing non-free models {paid}")
+    return c
 
 
 def text_fields(q):
@@ -101,6 +139,8 @@ def forecast_question(q, llm, c, news=None):
     except Exception as e:
         print(f"  ! research failed: {e}")
         research = "(research unavailable)"
+    if getattr(llm, "exhausted", False):
+        return None  # out of LLM quota: don't spend an AskNews credit on this question
     if news is not None:
         try:
             latest = news.latest(f"{f['title']} {f['criteria'][:200]}")
@@ -192,6 +232,10 @@ def main():
         # Previewing forecasts on open prize questions would put a human in the loop.
         sys.exit("DRY_RUN is not allowed on prize tournaments; use bot-testing-area")
     mc, llm = Metaculus(token), OpenRouter(key)
+    mode = resolve_mode(c, llm.key_info())
+    if mode == "free":
+        apply_free_mode(c)
+    print(f"llm_mode={mode}")
     news = AskNews(env("ASKNEWS_API_KEY")) if env("ASKNEWS_API_KEY") else None
     print(f"models={c['forecast_models']} research={c['research_model']} asknews={news is not None}")
     done = 0
@@ -199,8 +243,10 @@ def main():
         posts = mc.open_posts(t)
         print(f"[{t}] {len(posts)} open posts")
         for p in posts:
-            if done >= c["max_questions"] or llm.cost >= c["max_cost"]:
-                print(f"stop: done={done} cost=${llm.cost:.2f}")
+            if (done >= c["max_questions"] or llm.cost >= c["max_cost"]
+                    or getattr(llm, "exhausted", False)):
+                print(f"stop: done={done} cost=${llm.cost:.2f} calls={getattr(llm, 'calls', 0)}"
+                      f" exhausted={getattr(llm, 'exhausted', False)}")
                 return
             if not p.get("question"):
                 continue  # group/conditional posts are not supported

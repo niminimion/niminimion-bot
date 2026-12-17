@@ -22,6 +22,8 @@ The whole bot uses the Python standard library only.
 
 Repository secrets: `METACULUS_TOKEN`, `OPENROUTER_API_KEY`, optional `ASKNEWS_API_KEY` (adds the last 48 h of news to the research brief, 1 AskNews credit per question).
 
+**Free mode (automatic).** At start the bot asks OpenRouter whether the key's account has ever bought credits (`GET /api/v1/key`, `is_free_tier`). If not, or if that is unknown, it uses only `:free` models, forecasts on MiniBench only, and does at most 10 questions per run. It stops for the day when OpenRouter returns 429, because free keys are capped at 50 requests a day and each question takes 4. It refuses to start if any model it is configured with is not `:free`, so it can never spend money. A key with donated credits switches it back to the normal models. Override with the repository variable `LLM_MODE=free|paid`.
+
 Optional repository variables:
 
 | Variable | Default |
