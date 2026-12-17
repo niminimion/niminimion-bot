@@ -1,0 +1,221 @@
+"""niminimion-bot: an autonomous Metaculus FutureEval forecasting bot.
+
+Pipeline per open question: one web-research call -> N independent forecast
+runs (mixed models) -> robust aggregation -> post forecast + short private
+comment. No human is in the loop. Configuration is via environment variables
+(see README). Standard library only.
+"""
+from __future__ import annotations
+
+import concurrent.futures as cf
+import datetime as dt
+import os
+import sys
+import traceback
+
+from . import aggregate as agg
+from . import prompts
+from .cdf import DEFAULT_CDF_SIZE, build_cdf, validate_cdf
+from .clients import Metaculus, OpenRouter
+
+PCTS = [5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 95]
+# Competition rules: a human must never preview forecasts on open tournament
+# questions, so dry runs are only allowed on the unscored testing area.
+SAFE_TEST_TOURNAMENTS = {"bot-testing-area", "32977"}
+
+
+def env(name, default=""):
+    # GitHub passes unset repository variables as empty strings -> use default
+    return (os.environ.get(name) or default).strip()
+
+
+def cfg():
+    return {
+        "tournaments": [t for t in env("TOURNAMENTS", "minibench,33121").split(",") if t],
+        "research_model": env("RESEARCH_MODEL", "google/gemini-3.7-flash:online"),
+        "forecast_models": [m for m in env(
+            "FORECAST_MODELS",
+            "anthropic/claude-opus-5.5,anthropic/claude-opus-5.5,google/gemini-3.7-flash",
+        ).split(",") if m],
+        "extremize": float(env("EXTREMIZE", "1.0")),
+        "dry_run": env("DRY_RUN", "0") == "1",
+        "skip_done": env("SKIP_ALREADY_FORECAST", "1") == "1",
+        "max_questions": int(env("MAX_QUESTIONS", "15")),
+        "max_cost": float(env("MAX_RUN_COST_USD", "5")),
+    }
+
+
+def text_fields(q):
+    return dict(
+        title=q.get("title", ""),
+        background=(q.get("description") or "")[:6000],
+        criteria=q.get("resolution_criteria") or "",
+        fine_print=q.get("fine_print") or "",
+        today=dt.date.today().isoformat(),
+        extra="",
+    )
+
+
+def numeric_meta(q):
+    s = q["scaling"]
+    lo, hi, zp = s["range_min"], s["range_max"], s.get("zero_point")
+    size = DEFAULT_CDF_SIZE
+    if q["type"] == "discrete" and s.get("inbound_outcome_count"):
+        size = int(s["inbound_outcome_count"]) + 1
+    return lo, hi, zp, bool(q.get("open_lower_bound")), bool(q.get("open_upper_bound")), size
+
+
+def run_parallel(llm, models, prompt, parse):
+    """Run one prompt on several models concurrently; keep parsable answers."""
+    results, raws = [], []
+    with cf.ThreadPoolExecutor(max_workers=len(models)) as ex:
+        futs = {ex.submit(llm.chat, m, prompt, 0.7): m for m in models}
+        for f in cf.as_completed(futs):
+            m = futs[f]
+            try:
+                txt = f.result()
+            except Exception as e:  # one failing model must not kill the question
+                print(f"  ! {m}: {e}")
+                continue
+            val = parse(txt)
+            if val is None:
+                print(f"  ! {m}: could not parse answer")
+                continue
+            results.append(val)
+            raws.append((m, txt))
+    return results, raws
+
+
+def forecast_question(q, llm, c):
+    f = text_fields(q)
+    qtype = q["type"]
+    if qtype == "numeric" or qtype == "discrete":
+        lo, hi, zp, olo, ohi, size = numeric_meta(q)
+        f["extra"] = (f"Question range: {lo} to {hi} ({'open' if olo else 'closed'} lower bound, "
+                      f"{'open' if ohi else 'closed'} upper bound).")
+    if qtype == "multiple_choice":
+        f["extra"] = "Options: " + "; ".join(q["options"])
+
+    try:
+        research = llm.chat(c["research_model"], prompts.RESEARCH.format(**f), 0.2, 3000)
+    except Exception as e:
+        print(f"  ! research failed: {e}")
+        research = "(research unavailable)"
+    f["research"] = research[:8000]
+    models = c["forecast_models"]
+
+    if qtype == "binary":
+        vals, raws = run_parallel(llm, models, prompts.BINARY.format(**f), agg.parse_binary)
+        if not vals:
+            return None
+        p = agg.combine_binary(vals, c["extremize"])
+        payload = {"probability_yes": p, "probability_yes_per_category": None,
+                   "continuous_cdf": None}
+        detail = f"runs: {', '.join(f'{v:.0%}' for v in vals)} -> {p:.1%}"
+
+    elif qtype == "multiple_choice":
+        opts = q["options"]
+        f["options_list"] = "\n".join(f"Option_{i + 1}: {o}" for i, o in enumerate(opts))
+        f["format_lines"] = "\n".join(f"Option_{i + 1}: NN%" for i in range(len(opts)))
+        vals, raws = run_parallel(llm, models, prompts.MULTIPLE_CHOICE.format(**f),
+                                  lambda t: agg.parse_multiple_choice(t, opts))
+        if not vals:
+            return None
+        probs = agg.combine_multiple_choice(vals)
+        payload = {"probability_yes": None,
+                   "probability_yes_per_category": dict(zip(opts, probs)),
+                   "continuous_cdf": None}
+        detail = "; ".join(f"{o}: {p:.0%}" for o, p in zip(opts, probs))
+
+    elif qtype in ("numeric", "discrete"):
+        f["units"] = q.get("unit") or "not stated (infer from the question)"
+        bounds = []
+        if not olo:
+            bounds.append(f"The outcome cannot be lower than {lo}.")
+        if not ohi:
+            bounds.append(f"The outcome cannot be higher than {hi}.")
+        f["bounds"] = " ".join(bounds)
+        f["format_lines"] = "\n".join(f"Percentile {p}: X" for p in PCTS)
+        vals, raws = run_parallel(llm, models, prompts.NUMERIC.format(**f),
+                                  lambda t: agg.parse_percentiles(t, PCTS))
+        if not vals:
+            return None
+        pct = agg.combine_percentiles(vals)
+        cdf = build_cdf(pct, lo=lo, hi=hi, zp=zp, open_lo=olo, open_hi=ohi, cdf_size=size)
+        errs = validate_cdf(cdf, olo, ohi)
+        if errs:
+            raise ValueError(f"invalid cdf: {errs}")
+        payload = {"probability_yes": None, "probability_yes_per_category": None,
+                   "continuous_cdf": cdf}
+        detail = "median≈{:.4g}, 10–90%: {:.4g} – {:.4g}".format(pct[0.5], pct[0.1], pct[0.9])
+    else:
+        print(f"  - unsupported type {qtype}")
+        return None
+
+    comment = make_comment(research, raws, detail, len(vals), len(models))
+    return payload, comment, detail
+
+
+def make_comment(research, raws, detail, n_ok, n_all):
+    """Short private comment: final numbers + a trimmed rationale (no spam)."""
+    rationale = ""
+    if raws:
+        txt = raws[0][1].strip()
+        rationale = txt[:900] + ("…" if len(txt) > 900 else "")
+    return (f"niminimion-bot (automated; {n_ok}/{n_all} model runs aggregated by trimmed "
+            f"mean log-odds / quantile averaging).\nForecast: {detail}\n\n"
+            f"Key research (truncated):\n{research[:500]}\n\nSample rationale:\n{rationale}")
+
+
+def already_forecast(post):
+    try:
+        return post["question"]["my_forecasts"]["latest"]["forecast_values"] is not None
+    except (KeyError, TypeError):
+        return False
+
+
+def main():
+    c = cfg()
+    token, key = env("METACULUS_TOKEN"), env("OPENROUTER_API_KEY")
+    if not token or not key:
+        sys.exit("METACULUS_TOKEN and OPENROUTER_API_KEY must be set")
+    if c["dry_run"] and any(t not in SAFE_TEST_TOURNAMENTS for t in c["tournaments"]):
+        # Previewing forecasts on open prize questions would put a human in the loop.
+        sys.exit("DRY_RUN is not allowed on prize tournaments; use bot-testing-area")
+    mc, llm = Metaculus(token), OpenRouter(key)
+    done = 0
+    for t in c["tournaments"]:
+        posts = mc.open_posts(t)
+        print(f"[{t}] {len(posts)} open posts")
+        for p in posts:
+            if done >= c["max_questions"] or llm.cost >= c["max_cost"]:
+                print(f"stop: done={done} cost=${llm.cost:.2f}")
+                return
+            if not p.get("question"):
+                continue  # group/conditional posts are not supported
+            try:
+                post = mc.post(p["id"])
+                q = post["question"]
+                if q.get("status") != "open":
+                    continue
+                if c["skip_done"] and already_forecast(post):
+                    continue
+                print(f"- {p['id']} [{q['type']}] {q['title'][:90]}")
+                res = forecast_question(q, llm, c)
+                if res is None:
+                    print("  ! no usable forecast")
+                    continue
+                payload, comment, detail = res
+                print(f"  = {detail}  (spent so far ${llm.cost:.2f})")
+                if not c["dry_run"]:
+                    mc.forecast(q["id"], payload)
+                    mc.comment(p["id"], comment)
+                    print(f"  posted https://www.metaculus.com/questions/{p['id']}/")
+                done += 1
+            except Exception:
+                traceback.print_exc()
+    print(f"finished: {done} forecast(s), est. LLM cost ${llm.cost:.2f}")
+
+
+if __name__ == "__main__":
+    main()

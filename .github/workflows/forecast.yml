@@ -1,0 +1,26 @@
+name: Forecast on tournament questions
+on:
+  schedule:
+    - cron: "*/20 * * * *"   # questions stay open ~3 hours; check every 20 min
+  workflow_dispatch:
+concurrency:
+  group: forecast
+  cancel-in-progress: false   # never run two copies at once (avoids double forecasts)
+jobs:
+  forecast:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run bot
+        env:
+          METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          TOURNAMENTS: ${{ vars.TOURNAMENTS || 'minibench,33121' }}
+          FORECAST_MODELS: ${{ vars.FORECAST_MODELS }}
+          RESEARCH_MODEL: ${{ vars.RESEARCH_MODEL }}
+          MAX_RUN_COST_USD: ${{ vars.MAX_RUN_COST_USD || '3' }}
+        run: python -m bot.main

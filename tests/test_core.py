@@ -1,0 +1,146 @@
+import random
+import unittest
+
+from bot import aggregate as agg
+from bot import main as botmain
+from bot.cdf import build_cdf, validate_cdf, nominal_to_loc, loc_to_nominal
+
+PCT = {0.05: 10, 0.1: 15, 0.2: 22, 0.3: 27, 0.4: 31, 0.5: 35, 0.6: 39, 0.7: 44,
+       0.8: 50, 0.9: 60, 0.95: 70}
+
+
+class CDF(unittest.TestCase):
+    def check(self, pct, **kw):
+        size = kw.get("cdf_size", 201)
+        cdf = build_cdf(pct, **kw)
+        self.assertEqual(len(cdf), size)
+        self.assertEqual(validate_cdf(cdf, kw["open_lo"], kw["open_hi"]), [])
+        return cdf
+
+    def test_all_bound_combinations_linear(self):
+        for olo in (False, True):
+            for ohi in (False, True):
+                self.check(PCT, lo=0, hi=100, zp=None, open_lo=olo, open_hi=ohi)
+
+    def test_log_scaled(self):
+        pct = {0.05: 2e3, 0.5: 4e4, 0.95: 6e5}
+        self.check(pct, lo=1e3, hi=1e6, zp=0, open_lo=True, open_hi=True)
+        self.check(pct, lo=1e3, hi=1e6, zp=0, open_lo=False, open_hi=False)
+
+    def test_log_roundtrip(self):
+        for x in (0, 0.3, 0.77, 1):
+            v = loc_to_nominal(x, 10, 1e5, 0)
+            self.assertAlmostEqual(nominal_to_loc(v, 10, 1e5, 0), x, places=9)
+
+    def test_discrete_small_size(self):
+        pct = {0.05: 1, 0.5: 4, 0.95: 8}
+        self.check(pct, lo=-0.5, hi=10.5, zp=None, open_lo=False, open_hi=True, cdf_size=12)
+
+    def test_very_narrow_distribution_is_capped(self):
+        pct = {0.05: 49.9, 0.5: 50, 0.95: 50.1}
+        self.check(pct, lo=0, hi=100, zp=None, open_lo=True, open_hi=True)
+
+    def test_mass_outside_range_and_duplicates(self):
+        pct = {0.05: -50, 0.5: 5, 0.6: 5, 0.95: 500}
+        self.check(pct, lo=0, hi=100, zp=None, open_lo=True, open_hi=True)
+        self.check(pct, lo=0, hi=100, zp=None, open_lo=False, open_hi=False)
+
+    def test_fuzz(self):
+        rng = random.Random(7)
+        for _ in range(300):
+            lo = rng.uniform(-1e3, 1e3)
+            hi = lo + rng.uniform(1, 1e4)
+            zp = None if rng.random() < 0.6 else lo - rng.uniform(0.1, 100)
+            vals = sorted(rng.uniform(lo - (hi - lo), hi + (hi - lo)) for _ in range(5))
+            pct = dict(zip([0.05, 0.25, 0.5, 0.75, 0.95], vals))
+            size = 201 if rng.random() < 0.7 else rng.randint(5, 60)
+            self.check(pct, lo=lo, hi=hi, zp=zp, open_lo=rng.random() < 0.5,
+                       open_hi=rng.random() < 0.5, cdf_size=size)
+
+
+class Parsing(unittest.TestCase):
+    def test_binary(self):
+        self.assertAlmostEqual(agg.parse_binary("blah 30% ... \nProbability: 12.5%"), 0.125)
+        self.assertIsNone(agg.parse_binary("no number"))
+
+    def test_mc(self):
+        t = "Option_1: 20%\nOption_2: 50%\nOption_3: 30%"
+        self.assertEqual(agg.parse_multiple_choice(t, ["a", "b", "c"]), [0.2, 0.5, 0.3])
+        self.assertIsNone(agg.parse_multiple_choice("Option_1: 20%", ["a", "b"]))
+
+    def test_percentiles(self):
+        t = "\n".join(f"Percentile {p}: {p * 1000:,}" for p in botmain.PCTS)
+        out = agg.parse_percentiles(t, botmain.PCTS)
+        self.assertEqual(out[0.5], 50000)
+        bad = t.replace("Percentile 60: 60,000", "Percentile 60: 1")
+        self.assertIsNone(agg.parse_percentiles(bad, botmain.PCTS))
+
+
+class Aggregation(unittest.TestCase):
+    def test_binary(self):
+        self.assertAlmostEqual(agg.combine_binary([0.5, 0.5, 0.5]), 0.5)
+        p = agg.combine_binary([0.01, 0.6, 0.62, 0.65, 0.99])  # outliers trimmed
+        self.assertTrue(0.6 < p < 0.66)
+        self.assertEqual(agg.combine_binary([0.0001]), 0.015)
+
+    def test_mc_sums_to_one(self):
+        out = agg.combine_multiple_choice([[0.7, 0.3, 0.0], [0.5, 0.4, 0.1]])
+        self.assertAlmostEqual(sum(out), 1.0, places=6)
+        self.assertTrue(min(out) >= 0.009)
+
+
+class FakeLLM:
+    cost = 0.0
+
+    def __init__(self, answers):
+        self.answers = answers
+
+    def chat(self, model, prompt, temperature=0.7, max_tokens=6000):
+        if "research assistant" in prompt:
+            return "Research: status quo holds."
+        return self.answers
+
+
+class EndToEnd(unittest.TestCase):
+    c = {"research_model": "r", "forecast_models": ["a", "b", "c"], "extremize": 1.0}
+
+    def base(self, **kw):
+        q = {"title": "T", "description": "D", "resolution_criteria": "R", "fine_print": ""}
+        q.update(kw)
+        return q
+
+    def test_binary(self):
+        payload, comment, _ = botmain.forecast_question(
+            self.base(type="binary"), FakeLLM("Probability: 23%"), self.c)
+        self.assertAlmostEqual(payload["probability_yes"], 0.23, places=3)
+        self.assertLess(len(comment), 2500)
+
+    def test_mc(self):
+        q = self.base(type="multiple_choice", options=["x", "y"])
+        payload, _, _ = botmain.forecast_question(q, FakeLLM("Option_1: 60%\nOption_2: 40%"), self.c)
+        self.assertEqual(payload["probability_yes_per_category"], {"x": 0.6, "y": 0.4})
+
+    def test_numeric(self):
+        q = self.base(type="numeric", unit="people",
+                      scaling={"range_min": 0, "range_max": 100, "zero_point": None},
+                      open_lower_bound=False, open_upper_bound=True)
+        ans = "\n".join(f"Percentile {p}: {p * 0.8}" for p in botmain.PCTS)
+        payload, _, _ = botmain.forecast_question(q, FakeLLM(ans), self.c)
+        self.assertEqual(len(payload["continuous_cdf"]), 201)
+
+    def test_discrete(self):
+        q = self.base(type="discrete", unit="",
+                      scaling={"range_min": -0.5, "range_max": 20.5, "zero_point": None,
+                               "inbound_outcome_count": 21},
+                      open_lower_bound=False, open_upper_bound=False)
+        ans = "\n".join(f"Percentile {p}: {p / 10}" for p in botmain.PCTS)
+        payload, _, _ = botmain.forecast_question(q, FakeLLM(ans), self.c)
+        self.assertEqual(len(payload["continuous_cdf"]), 22)
+
+    def test_unparsable_returns_none(self):
+        self.assertIsNone(botmain.forecast_question(self.base(type="binary"),
+                                                    FakeLLM("I refuse."), self.c))
+
+
+if __name__ == "__main__":
+    unittest.main()

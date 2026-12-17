@@ -1,0 +1,79 @@
+"""Tiny HTTP clients for the Metaculus API and OpenRouter (stdlib only)."""
+from __future__ import annotations
+
+import json
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+METACULUS = "https://www.metaculus.com/api"
+OPENROUTER = "https://openrouter.ai/api/v1/chat/completions"
+UA = "niminimion-forecast-bot/0.1 (+https://www.metaculus.com/futureeval/)"
+
+
+def _request(url, *, method="GET", headers=None, body=None, timeout=300, retries=4):
+    data = json.dumps(body).encode() if body is not None else None
+    h = {"User-Agent": UA, "Accept": "application/json"}
+    if data is not None:
+        h["Content-Type"] = "application/json"
+    h.update(headers or {})
+    last = None
+    for attempt in range(retries):
+        req = urllib.request.Request(url, data=data, headers=h, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                raw = r.read()
+                return json.loads(raw) if raw else {}
+        except urllib.error.HTTPError as e:
+            msg = e.read().decode(errors="replace")[:500]
+            last = RuntimeError(f"{method} {url} -> {e.code}: {msg}")
+            if e.code in (429, 500, 502, 503, 504):
+                time.sleep(5 * 2 ** attempt)
+                continue
+            raise last
+        except (urllib.error.URLError, TimeoutError) as e:
+            last = e
+            time.sleep(5 * 2 ** attempt)
+    raise last
+
+
+class Metaculus:
+    def __init__(self, token: str):
+        self.h = {"Authorization": f"Token {token}"}
+
+    def open_posts(self, tournament, limit=100):
+        q = urllib.parse.urlencode({
+            "limit": limit, "offset": 0, "order_by": "-hotness",
+            "forecast_type": "binary,multiple_choice,numeric,discrete",
+            "tournaments": tournament, "statuses": "open",
+            "include_description": "true",
+        })
+        return _request(f"{METACULUS}/posts/?{q}", headers=self.h).get("results", [])
+
+    def post(self, post_id):
+        return _request(f"{METACULUS}/posts/{post_id}/", headers=self.h)
+
+    def forecast(self, question_id, payload):
+        return _request(f"{METACULUS}/questions/forecast/", method="POST", headers=self.h,
+                        body=[{"question": question_id, "source": "api", **payload}])
+
+    def comment(self, post_id, text):
+        return _request(f"{METACULUS}/comments/create/", method="POST", headers=self.h,
+                        body={"text": text, "parent": None, "included_forecast": True,
+                              "is_private": True, "on_post": post_id})
+
+
+class OpenRouter:
+    def __init__(self, key: str):
+        self.h = {"Authorization": f"Bearer {key}"}
+        self.cost = 0.0
+
+    def chat(self, model, prompt, temperature=0.7, max_tokens=6000):
+        body = {"model": model, "temperature": temperature, "max_tokens": max_tokens,
+                "messages": [{"role": "user", "content": prompt}],
+                "usage": {"include": True}}
+        r = _request(OPENROUTER, method="POST", headers=self.h, body=body)
+        self.cost += float((r.get("usage") or {}).get("cost") or 0)
+        msg = r["choices"][0]["message"]
+        return msg.get("content") or ""
