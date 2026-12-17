@@ -178,7 +178,9 @@ def main():
     c = cfg()
     token, key = env("METACULUS_TOKEN"), env("OPENROUTER_API_KEY")
     if not token or not key:
-        sys.exit("METACULUS_TOKEN and OPENROUTER_API_KEY must be set")
+        # Not configured yet: skip quietly instead of failing every 20 minutes.
+        print("METACULUS_TOKEN / OPENROUTER_API_KEY not set - nothing to do")
+        return
     if c["dry_run"] and any(t not in SAFE_TEST_TOURNAMENTS for t in c["tournaments"]):
         # Previewing forecasts on open prize questions would put a human in the loop.
         sys.exit("DRY_RUN is not allowed on prize tournaments; use bot-testing-area")
