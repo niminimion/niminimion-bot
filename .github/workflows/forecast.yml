@@ -19,6 +19,7 @@ jobs:
         env:
           METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          ASKNEWS_API_KEY: ${{ secrets.ASKNEWS_API_KEY }}
           TOURNAMENTS: ${{ vars.TOURNAMENTS || 'minibench,33121' }}
           FORECAST_MODELS: ${{ vars.FORECAST_MODELS }}
           RESEARCH_MODEL: ${{ vars.RESEARCH_MODEL }}

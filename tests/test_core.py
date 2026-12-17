@@ -144,3 +144,23 @@ class EndToEnd(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakeNews:
+    def latest(self, query, n=8, hours_back=48):
+        return "Reuters: big news happened."
+
+
+class WithNews(unittest.TestCase):
+    def test_news_is_added_to_research(self):
+        seen = []
+
+        class Spy(FakeLLM):
+            def chat(self, model, prompt, temperature=0.7, max_tokens=6000):
+                seen.append(prompt)
+                return super().chat(model, prompt, temperature, max_tokens)
+
+        q = {"title": "T", "description": "D", "resolution_criteria": "R", "fine_print": "",
+             "type": "binary"}
+        botmain.forecast_question(q, Spy("Probability: 40%"), EndToEnd.c, FakeNews())
+        self.assertTrue(any("big news happened" in p for p in seen[1:]))

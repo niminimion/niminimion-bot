@@ -16,7 +16,7 @@ import traceback
 from . import aggregate as agg
 from . import prompts
 from .cdf import DEFAULT_CDF_SIZE, build_cdf, validate_cdf
-from .clients import Metaculus, OpenRouter
+from .clients import AskNews, Metaculus, OpenRouter
 
 PCTS = [5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 95]
 # Competition rules: a human must never preview forecasts on open tournament
@@ -86,7 +86,7 @@ def run_parallel(llm, models, prompt, parse):
     return results, raws
 
 
-def forecast_question(q, llm, c):
+def forecast_question(q, llm, c, news=None):
     f = text_fields(q)
     qtype = q["type"]
     if qtype == "numeric" or qtype == "discrete":
@@ -101,7 +101,14 @@ def forecast_question(q, llm, c):
     except Exception as e:
         print(f"  ! research failed: {e}")
         research = "(research unavailable)"
-    f["research"] = research[:8000]
+    if news is not None:
+        try:
+            latest = news.latest(f"{f['title']} {f['criteria'][:200]}")
+            if latest:
+                research += "\n\nLatest news (AskNews, last 48h):\n" + latest[:5000]
+        except Exception as e:
+            print(f"  ! asknews failed: {e}")
+    f["research"] = research[:12000]
     models = c["forecast_models"]
 
     if qtype == "binary":
@@ -185,6 +192,8 @@ def main():
         # Previewing forecasts on open prize questions would put a human in the loop.
         sys.exit("DRY_RUN is not allowed on prize tournaments; use bot-testing-area")
     mc, llm = Metaculus(token), OpenRouter(key)
+    news = AskNews(env("ASKNEWS_API_KEY")) if env("ASKNEWS_API_KEY") else None
+    print(f"models={c['forecast_models']} research={c['research_model']} asknews={news is not None}")
     done = 0
     for t in c["tournaments"]:
         posts = mc.open_posts(t)
@@ -203,7 +212,7 @@ def main():
                 if c["skip_done"] and already_forecast(post):
                     continue
                 print(f"- {p['id']} [{q['type']}] {q['title'][:90]}")
-                res = forecast_question(q, llm, c)
+                res = forecast_question(q, llm, c, news)
                 if res is None:
                     print("  ! no usable forecast")
                     continue

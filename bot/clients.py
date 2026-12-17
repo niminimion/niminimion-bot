@@ -64,6 +64,30 @@ class Metaculus:
                               "is_private": True, "on_post": post_id})
 
 
+class AskNews:
+    """Live news search (GET /v1/news/search, 1 credit per call within 48 h)."""
+    BASE = "https://api.asknews.app/v1/news/search"
+
+    def __init__(self, api_key: str):
+        self.key = api_key
+        self.scheme = "Bearer "
+
+    def latest(self, query, n=8, hours_back=48):
+        q = urllib.parse.urlencode({
+            "query": query[:400], "n_articles": n, "hours_back": hours_back,
+            "time_filter": "pub_date", "method": "nl", "return_type": "string",
+        })
+        try:
+            r = _request(f"{self.BASE}?{q}", headers={"Authorization": self.scheme + self.key},
+                         timeout=60, retries=2)
+        except RuntimeError as e:
+            if " 401" in str(e) and self.scheme:
+                self.scheme = ""  # some deployments expect the raw key
+                return self.latest(query, n, hours_back)
+            raise
+        return r.get("as_string") or ""
+
+
 class OpenRouter:
     def __init__(self, key: str):
         self.h = {"Authorization": f"Bearer {key}"}

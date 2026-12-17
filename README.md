@@ -20,7 +20,7 @@ The whole bot uses the Python standard library only.
 
 ## Run it
 
-Repository secrets: `METACULUS_TOKEN`, `OPENROUTER_API_KEY`.
+Repository secrets: `METACULUS_TOKEN`, `OPENROUTER_API_KEY`, optional `ASKNEWS_API_KEY` (adds the last 48 h of news to the research brief, 1 AskNews credit per question).
 
 Optional repository variables:
 
