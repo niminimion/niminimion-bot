@@ -20,7 +20,7 @@ def _read(r, deadline):
     parts = []
     while True:
         if time.monotonic() > deadline:
-            raise TimeoutError("upstream response took too long")
+            raise TimeoutError("response took too long")
         part = r.read1(65536)
         if not part:
             return b"".join(parts)
@@ -49,7 +49,10 @@ def _request(url, *, method="GET", headers=None, body=None, timeout=300, retries
                 continue
             raise last
         except (urllib.error.URLError, TimeoutError) as e:
-            last = RuntimeError(f"{method} {url} -> upstream timeout or network error: {e}")
+            slow = isinstance(e, TimeoutError) or isinstance(getattr(e, "reason", None), TimeoutError)
+            # A slow answer is not retried by chat(): the caller moves on to the next model.
+            last = RuntimeError(f"{method} {url} -> " + (f"no full answer within {timeout}s" if slow
+                                                         else f"upstream network error: {e}"))
             time.sleep(5 * 2 ** attempt)
     raise last
 
@@ -114,6 +117,8 @@ class OpenRouter:
         self.retries = 4
         self.max_tokens = 6000
         self.busy = 0           # consecutive "provider overloaded" failures
+        self.timeout = 180      # wall-clock seconds for one model answer
+        self.reasoning = None   # e.g. {"effort": "low"}
         self.busy_wait = 40     # seconds before the single retry when every model is busy
 
     def key_info(self):
@@ -129,6 +134,8 @@ class OpenRouter:
                 "max_tokens": max_tokens or self.max_tokens,
                 "messages": [{"role": "user", "content": prompt}],
                 "usage": {"include": True}}
+        if self.reasoning:
+            body["reasoning"] = self.reasoning
         if self.fallbacks:
             # https://openrouter.ai/docs/guides/routing/model-fallbacks (3 models at most)
             chain = [model] + [m for m in self.fallbacks if m != model]
@@ -146,7 +153,7 @@ class OpenRouter:
         self.calls += 1
         try:
             r = _request(OPENROUTER, method="POST", headers=self.h, body=body, retries=self.retries,
-                         timeout=180)
+                         timeout=self.timeout)
         except RuntimeError as e:
             if " 429" in str(e) or "upstream" in str(e):
                 # A busy upstream provider is temporary; the account's own daily cap is

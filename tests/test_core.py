@@ -240,6 +240,18 @@ class FreeFallback(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             self.clients._read(Drip(), self.clients.time.monotonic() + 0.05)
 
+    def test_slow_answer_is_not_retried(self):
+        n = []
+
+        def f(url, **k):
+            n.append(1)
+            raise RuntimeError("POST u -> no full answer within 420s")
+        self.clients._request = f
+        with self.assertRaises(RuntimeError):
+            self.llm.chat("a:free", "x")
+        self.assertEqual(len(n), 1)
+        self.assertFalse(self.llm.exhausted)
+
     def test_user_id_hidden_in_errors(self):
         import io
         import urllib.error

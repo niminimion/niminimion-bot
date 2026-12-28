@@ -246,7 +246,9 @@ def main():
         apply_free_mode(c)
         llm.fallbacks = list(FREE_FALLBACKS)
         llm.retries = 1          # failed attempts may count toward the 50/day cap
-        llm.max_tokens = 16000   # these models spend tokens on reasoning first
+        llm.timeout = 420       # free models answer slowly
+        llm.reasoning = {"effort": "low"}
+        llm.max_tokens = 8000    # these models spend tokens on reasoning first
     print(f"llm_mode={mode}")
     news = AskNews(env("ASKNEWS_API_KEY")) if env("ASKNEWS_API_KEY") else None
     print(f"models={c['forecast_models']} research={c['research_model']} asknews={news is not None}")
