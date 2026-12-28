@@ -286,6 +286,20 @@ class FreeFallback(unittest.TestCase):
             botmain.finish(0)
 
 
+class TolerantParsing(unittest.TestCase):
+    def test_markdown_and_ordinal_percentiles(self):
+        from bot.aggregate import parse_percentiles
+        for s in ("**Percentile 10**: -5\n**Percentile 50:** 3\nPercentile 90: **1,200**",
+                  "- 10th percentile: \u22125\n- 50th percentile: 3\n- 90th percentile: 1200",
+                  "`Percentile 10 (low)`: -5\nPercentile 50 = 3\nPercentile 90: 1200"):
+            self.assertEqual(parse_percentiles(s, [10, 50, 90]), {0.1: -5.0, 0.5: 3.0, 0.9: 1200.0}, s)
+
+    def test_bold_probability_and_options(self):
+        from bot.aggregate import parse_binary, parse_multiple_choice
+        self.assertAlmostEqual(parse_binary("**Probability**: 37%"), 0.37)
+        self.assertEqual(parse_multiple_choice("**Option_1**: 25%\n**Option_2:** 75%", ["a", "b"]), [0.25, 0.75])
+
+
 if __name__ == "__main__":
     unittest.main()
 

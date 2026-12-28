@@ -120,7 +120,7 @@ def run_parallel(llm, models, prompt, parse):
                 continue
             val = parse(txt)
             if val is None:
-                print(f"  ! {m}: could not parse answer")
+                print(f"  ! {m}: could not parse answer ({len(txt or '')} characters)")
                 continue
             results.append(val)
             raws.append((m, txt))

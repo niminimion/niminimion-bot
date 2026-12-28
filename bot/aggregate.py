@@ -13,8 +13,15 @@ def _num(s: str) -> float:
     return float(s.replace(",", ""))
 
 
+def _plain(text: str) -> str:
+    """Drop Markdown emphasis and table bars, and turn typographic minus signs into '-'."""
+    text = re.sub(r"[*`$|]", "", text or "")
+    return text.replace("\u2212", "-").replace("\u2013", "-").replace("\u202f", "").replace("\u00a0", " ")
+
+
 def parse_binary(text: str) -> float | None:
     """Last 'Probability: NN%' in the text, as a fraction."""
+    text = _plain(text)
     hits = re.findall(r"probability\s*[:=]\s*(" + NUM + r")\s*%", text, re.I)
     if not hits:
         hits = re.findall(r"(" + NUM + r")\s*%", text)
@@ -26,6 +33,7 @@ def parse_binary(text: str) -> float | None:
 
 def parse_multiple_choice(text: str, options: list[str]) -> list[float] | None:
     """Expects lines 'Option_1: 30%' ... in the given order (last block wins)."""
+    text = _plain(text)
     vals = {}
     for m in re.finditer(r"option[_\s]*(\d+)\s*[:=]\s*(" + NUM + r")\s*%?", text, re.I):
         vals[int(m.group(1))] = _num(m.group(2))
@@ -40,9 +48,11 @@ def parse_multiple_choice(text: str, options: list[str]) -> list[float] | None:
 
 def parse_percentiles(text: str, wanted: list[int]) -> dict[float, float] | None:
     """Expects lines 'Percentile 10: 123.4' (last occurrence of each wins)."""
+    text = _plain(text)
     vals = {}
-    for m in re.finditer(r"percentile\s*(\d+)\s*[:=]\s*(" + NUM + r")", text, re.I):
-        vals[int(m.group(1))] = _num(m.group(2))
+    for m in re.finditer(r"(?:percentile\s*(\d+)|(\d+)\s*(?:st|nd|rd|th)\s+percentile)(?:\s*\([^)\n]*\))?"
+                         r"\s*[:=]\s*(" + NUM + r")", text, re.I):
+        vals[int(m.group(1) or m.group(2))] = _num(m.group(3))
     if not all(w in vals for w in wanted):
         return None
     out = {w / 100: vals[w] for w in wanted}
