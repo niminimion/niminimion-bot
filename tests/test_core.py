@@ -4,6 +4,7 @@ import unittest
 from bot import aggregate as agg
 from bot import agent
 from bot import main as botmain
+from bot.clients import OpenRouter
 from bot.cdf import build_cdf, validate_cdf, nominal_to_loc, loc_to_nominal
 
 PCT = {0.05: 10, 0.1: 15, 0.2: 22, 0.3: 27, 0.4: 31, 0.5: 35, 0.6: 39, 0.7: 44,
@@ -347,6 +348,21 @@ class Agent(unittest.TestCase):
     def test_bad_arguments_do_not_crash(self):
         llm = ScriptedLLM([tool_call("read_page", "not json"), {"content": "Probability: 60%"}])
         self.assertAlmostEqual(agent.run(llm, "m", "q", agg.parse_binary)[0], 0.60)
+
+
+class AgentFallback(unittest.TestCase):
+    def test_busy_model_hands_over(self):
+        llm = OpenRouter("k")
+        llm.fallbacks, llm.busy_wait, sent = list("abcdef"), 0, []
+
+        def fake(body, full=False):
+            sent.append(body["models"])
+            if len(sent) == 1:
+                raise RuntimeError("429 upstream")
+            return {"content": "ok"}
+        llm._send = fake
+        self.assertEqual(llm.turn("a", [])["content"], "ok")
+        self.assertEqual(sent, [["a", "b", "c"], ["d", "e", "f"]])
 
 
 class Tools(unittest.TestCase):

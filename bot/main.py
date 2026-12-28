@@ -33,8 +33,9 @@ FREE_RESEARCH_MODEL = "z-ai/glm-5.3:free"
 FREE_FORECAST_MODELS = ["z-ai/glm-5.3:free", "prime-intellect/intellect-4:free",
                         "google/gemma-4-31b-it:free"]
 # Backups from other providers, so one overloaded provider does not stop a question.
-FREE_FALLBACKS = FREE_FORECAST_MODELS + ["recursive/flint-v1.1:free",
-                                         "google/gemma-4-26b-a4b-it:free"]
+FREE_FALLBACKS = ["z-ai/glm-5.3:free", "prime-intellect/intellect-4:free",
+                  "recursive/flint-v1.1:free", "nvidia/nemotron-3-ultra-550b-a55b:free",
+                  "google/gemma-4-31b-it:free", "google/gemma-4-26b-a4b-it:free"]
 FREE_TOURNAMENTS = ["minibench"]
 FREE_MAX_QUESTIONS = 10
 
@@ -128,7 +129,8 @@ def agent_runs(llm, model, prompt, parse, turns):
         return [], []
     finally:
         llm.timeout = old
-    print(f"  agent: {len(trail)} look-ups, {getattr(llm, 'calls', 0)} model calls so far")
+    print(f"  agent: {len(trail)} look-ups, {getattr(llm, 'calls', 0)} model calls so far, "
+          f"answered by {getattr(llm, 'answered_by', {})}")
     if value is None:
         return [], []
     return [value], [(model, "Looked up:\n" + "\n".join(trail[:8]) + "\n\n" + text)]

@@ -112,6 +112,7 @@ class OpenRouter:
         self.h = {"Authorization": f"Bearer {key}"}
         self.cost = 0.0
         self.calls = 0
+        self.answered_by = {}   # which models really answered the agent's turns
         self.exhausted = False  # set when further calls are pointless this run
         self.fallbacks = []     # free mode: models OpenRouter may switch to when one is busy
         self.retries = 4
@@ -157,7 +158,12 @@ class OpenRouter:
             body["reasoning"] = self.reasoning
         if tools:
             body["tools"] = tools
-        for attempt in range(3):  # agent runs use one model, so a busy provider is retried
+        # Free mode: when a model is busy the next one continues the same conversation.
+        chain = [model] + [m for m in self.fallbacks if m != model]
+        for attempt in range(3):
+            if self.fallbacks:
+                rest = chain[3 * attempt % len(chain):] + chain[:3 * attempt % len(chain)]
+                body = {**body, "model": rest[0], "models": rest[:3]}
             try:
                 return self._send(body, full=True)
             except RuntimeError as e:
@@ -182,5 +188,6 @@ class OpenRouter:
         self.cost += float((r.get("usage") or {}).get("cost") or 0)
         msg = r["choices"][0]["message"]
         if full:
+            self.answered_by[r.get("model") or "?"] = self.answered_by.get(r.get("model") or "?", 0) + 1
             return msg
         return msg.get("content") or ""
