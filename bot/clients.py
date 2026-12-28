@@ -27,7 +27,7 @@ def _request(url, *, method="GET", headers=None, body=None, timeout=300, retries
                 raw = r.read()
                 return json.loads(raw) if raw else {}
         except urllib.error.HTTPError as e:
-            msg = e.read().decode(errors="replace")[:500]
+            msg = e.read().decode(errors="replace")[:1500]
             last = RuntimeError(f"{method} {url} -> {e.code}: {msg}")
             if e.code in (429, 500, 502, 503, 504):
                 time.sleep(5 * 2 ** attempt)
@@ -94,7 +94,11 @@ class OpenRouter:
         self.h = {"Authorization": f"Bearer {key}"}
         self.cost = 0.0
         self.calls = 0
-        self.exhausted = False  # set after a final 429 (e.g. free-model daily cap)
+        self.exhausted = False  # set when further calls are pointless this run
+        self.fallbacks = []     # free mode: models OpenRouter may switch to when one is busy
+        self.retries = 4
+        self.max_tokens = 6000
+        self.busy = 0           # consecutive "provider overloaded" failures
 
     def key_info(self):
         """GET /api/v1/key -> {"is_free_tier": bool, "limit": ..., ...} ({} on failure)."""
@@ -104,17 +108,27 @@ class OpenRouter:
             print(f"  ! could not read OpenRouter key info: {e}")
             return {}
 
-    def chat(self, model, prompt, temperature=0.7, max_tokens=6000):
-        body = {"model": model, "temperature": temperature, "max_tokens": max_tokens,
+    def chat(self, model, prompt, temperature=0.7, max_tokens=None):
+        body = {"model": model, "temperature": temperature,
+                "max_tokens": max_tokens or self.max_tokens,
                 "messages": [{"role": "user", "content": prompt}],
                 "usage": {"include": True}}
+        if self.fallbacks:
+            # https://openrouter.ai/docs/guides/routing/model-fallbacks
+            chain = [model] + [m for m in self.fallbacks if m != model]
+            body["models"] = chain[:3]
         self.calls += 1
         try:
-            r = _request(OPENROUTER, method="POST", headers=self.h, body=body)
+            r = _request(OPENROUTER, method="POST", headers=self.h, body=body, retries=self.retries)
         except RuntimeError as e:
             if " 429" in str(e):
-                self.exhausted = True
+                # A busy upstream provider is temporary; the account's own daily cap is
+                # not. Stop after 3 busy failures in a row to protect the daily quota.
+                self.busy += 1
+                if "upstream" not in str(e) or self.busy >= 3:
+                    self.exhausted = True
             raise
+        self.busy = 0
         self.cost += float((r.get("usage") or {}).get("cost") or 0)
         msg = r["choices"][0]["message"]
         return msg.get("content") or ""

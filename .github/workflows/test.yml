@@ -51,6 +51,7 @@ jobs:
           ASKNEWS_API_KEY: ${{ secrets.ASKNEWS_API_KEY }}
           TOURNAMENTS: bot-testing-area
           SKIP_ALREADY_FORECAST: "0"
-          MAX_QUESTIONS: "6"
+          MAX_QUESTIONS: "3"
+          REQUIRE_FORECAST: "1"
           MAX_RUN_COST_USD: "1"
         run: python -m bot.main

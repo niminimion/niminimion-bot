@@ -29,7 +29,7 @@ SAFE_TEST_TOURNAMENTS = {"bot-testing-area", "32977"}
 # (https://openrouter.ai/docs/api-reference/limits); one question = 4 requests.
 FREE_RESEARCH_MODEL = "z-ai/glm-5.3:free"
 FREE_FORECAST_MODELS = ["z-ai/glm-5.3:free", "nvidia/nemotron-3-ultra-550b-a55b:free",
-                        "z-ai/glm-5.3:free"]
+                        "prime-intellect/intellect-4:free"]
 FREE_TOURNAMENTS = ["minibench"]
 FREE_MAX_QUESTIONS = 10
 
@@ -135,7 +135,7 @@ def forecast_question(q, llm, c, news=None):
         f["extra"] = "Options: " + "; ".join(q["options"])
 
     try:
-        research = llm.chat(c["research_model"], prompts.RESEARCH.format(**f), 0.2, 3000)
+        research = llm.chat(c["research_model"], prompts.RESEARCH.format(**f), 0.2)
     except Exception as e:
         print(f"  ! research failed: {e}")
         research = "(research unavailable)"
@@ -221,6 +221,12 @@ def already_forecast(post):
         return False
 
 
+def finish(done):
+    """Smoke test only: a run without a single forecast must show up as a failure."""
+    if done == 0 and env("REQUIRE_FORECAST") == "1":
+        sys.exit("no forecast was produced")
+
+
 def main():
     c = cfg()
     token, key = env("METACULUS_TOKEN"), env("OPENROUTER_API_KEY")
@@ -235,6 +241,9 @@ def main():
     mode = resolve_mode(c, llm.key_info())
     if mode == "free":
         apply_free_mode(c)
+        llm.fallbacks = list(FREE_FORECAST_MODELS)
+        llm.retries = 2          # failed attempts may count toward the 50/day cap
+        llm.max_tokens = 16000   # these models spend tokens on reasoning first
     print(f"llm_mode={mode}")
     news = AskNews(env("ASKNEWS_API_KEY")) if env("ASKNEWS_API_KEY") else None
     print(f"models={c['forecast_models']} research={c['research_model']} asknews={news is not None}")
@@ -247,7 +256,7 @@ def main():
                     or getattr(llm, "exhausted", False)):
                 print(f"stop: done={done} cost=${llm.cost:.2f} calls={getattr(llm, 'calls', 0)}"
                       f" exhausted={getattr(llm, 'exhausted', False)}")
-                return
+                return finish(done)
             if not p.get("question"):
                 continue  # group/conditional posts are not supported
             try:
@@ -272,6 +281,7 @@ def main():
             except Exception:
                 traceback.print_exc()
     print(f"finished: {done} forecast(s), est. LLM cost ${llm.cost:.2f}")
+    finish(done)
 
 
 if __name__ == "__main__":

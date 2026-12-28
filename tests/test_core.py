@@ -194,6 +194,55 @@ class FreeMode(unittest.TestCase):
         self.assertFalse(News.called)
 
 
+class FreeFallback(unittest.TestCase):
+    def setUp(self):
+        from bot import clients
+        self.clients, self.orig = clients, clients._request
+        self.llm = clients.OpenRouter("k")
+        self.llm.fallbacks = ["a:free", "b:free", "c:free", "d:free"]
+
+    def tearDown(self):
+        self.clients._request = self.orig
+
+    def fail_with(self, msg):
+        def f(*a, **k):
+            raise RuntimeError(msg)
+        self.clients._request = f
+
+    def test_sends_fallback_chain_primary_first(self):
+        seen = {}
+
+        def f(url, **k):
+            seen.update(k["body"])
+            return {"choices": [{"message": {"content": "ok"}}]}
+        self.clients._request = f
+        self.assertEqual(self.llm.chat("b:free", "x"), "ok")
+        self.assertEqual(seen["models"], ["b:free", "a:free", "c:free"])
+
+    def test_busy_provider_stops_only_after_three(self):
+        self.fail_with("POST u -> 429: temporarily rate-limited upstream")
+        for expected in (False, False, True):
+            with self.assertRaises(RuntimeError):
+                self.llm.chat("a:free", "x")
+            self.assertEqual(self.llm.exhausted, expected)
+
+    def test_daily_cap_stops_at_once(self):
+        self.fail_with("POST u -> 429: Rate limit exceeded: free-models-per-day")
+        with self.assertRaises(RuntimeError):
+            self.llm.chat("a:free", "x")
+        self.assertTrue(self.llm.exhausted)
+
+    def test_required_forecast(self):
+        import os
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"REQUIRE_FORECAST": "1"}):
+            with self.assertRaises(SystemExit):
+                botmain.finish(0)
+            botmain.finish(1)
+        with mock.patch.dict(os.environ, {"REQUIRE_FORECAST": ""}):
+            botmain.finish(0)
+
+
 if __name__ == "__main__":
     unittest.main()
 
