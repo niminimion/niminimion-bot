@@ -14,6 +14,7 @@ import sys
 import time
 import traceback
 
+from . import agent
 from . import aggregate as agg
 from . import prompts
 from .cdf import DEFAULT_CDF_SIZE, build_cdf, validate_cdf
@@ -56,6 +57,10 @@ def cfg():
             "FORECAST_MODELS",
             "anthropic/claude-opus-5.5,anthropic/claude-opus-5.5,google/gemini-3.7-flash",
         ).split(",") if m],
+        # agent = the model researches with tools by itself; pipeline = fixed steps
+        "strategy": env("STRATEGY", "agent").lower(),
+        "agent_model": env("AGENT_MODEL"),
+        "agent_turns": int(env("AGENT_TURNS", "10")),
         "extremize": float(env("EXTREMIZE", "1.0")),
         "dry_run": env("DRY_RUN", "0") == "1",
         "skip_done": env("SKIP_ALREADY_FORECAST", "1") == "1",
@@ -84,7 +89,10 @@ def apply_free_mode(c):
         c["tournaments"] = list(FREE_TOURNAMENTS)
     if not c["questions_set"]:
         c["max_questions"] = FREE_MAX_QUESTIONS
-    paid = [m for m in [c["research_model"], *c["forecast_models"]] if not m.endswith(":free")]
+    if not c["agent_model"]:
+        c["agent_model"] = FREE_RESEARCH_MODEL
+    paid = [m for m in [c["research_model"], c["agent_model"], *c["forecast_models"]]
+            if not m.endswith(":free")]
     if paid:
         sys.exit(f"free mode: refusing non-free models {paid}")
     return c
@@ -108,6 +116,22 @@ def numeric_meta(q):
     if q["type"] == "discrete" and s.get("inbound_outcome_count"):
         size = int(s["inbound_outcome_count"]) + 1
     return lo, hi, zp, bool(q.get("open_lower_bound")), bool(q.get("open_upper_bound")), size
+
+
+def agent_runs(llm, model, prompt, parse, turns):
+    """Same return shape as run_parallel, for a single agent run."""
+    old, llm.timeout = getattr(llm, "timeout", None), 240  # one turn, not a whole answer
+    try:
+        value, text, trail = agent.run(llm, model, prompt, parse, turns)
+    except RuntimeError as e:  # tried again on the next check while the question is open
+        print(f"  ! agent {model}: {e}")
+        return [], []
+    finally:
+        llm.timeout = old
+    print(f"  agent: {len(trail)} look-ups, {getattr(llm, 'calls', 0)} model calls so far")
+    if value is None:
+        return [], []
+    return [value], [(model, "Looked up:\n" + "\n".join(trail[:8]) + "\n\n" + text)]
 
 
 def run_parallel(llm, models, prompt, parse):
@@ -141,11 +165,15 @@ def forecast_question(q, llm, c, news=None):
     if qtype == "multiple_choice":
         f["extra"] = "Options: " + "; ".join(q["options"])
 
-    try:
-        research = llm.chat(c["research_model"], prompts.RESEARCH.format(**f), 0.2)
-    except Exception as e:
-        print(f"  ! research failed: {e}")
-        research = "(research unavailable)"
+    use_agent = c.get("strategy") == "agent" and c.get("agent_model")
+    if use_agent:
+        research = "(do your own research with the tools)"
+    else:
+        try:
+            research = llm.chat(c["research_model"], prompts.RESEARCH.format(**f), 0.2)
+        except Exception as e:
+            print(f"  ! research failed: {e}")
+            research = "(research unavailable)"
     if getattr(llm, "exhausted", False):
         return None  # out of LLM quota: don't spend an AskNews credit on this question
     if news is not None:
@@ -156,10 +184,15 @@ def forecast_question(q, llm, c, news=None):
         except Exception as e:
             print(f"  ! asknews failed: {e}")
     f["research"] = research[:12000]
-    models = c["forecast_models"]
+    models = [c["agent_model"]] if use_agent else c["forecast_models"]
+    if use_agent:
+        def run(llm, models, prompt, parse):
+            return agent_runs(llm, models[0], prompt, parse, c["agent_turns"])
+    else:
+        run = run_parallel
 
     if qtype == "binary":
-        vals, raws = run_parallel(llm, models, prompts.BINARY.format(**f), agg.parse_binary)
+        vals, raws = run(llm, models, prompts.BINARY.format(**f), agg.parse_binary)
         if not vals:
             return None
         p = agg.combine_binary(vals, c["extremize"])
@@ -171,8 +204,8 @@ def forecast_question(q, llm, c, news=None):
         opts = q["options"]
         f["options_list"] = "\n".join(f"Option_{i + 1}: {o}" for i, o in enumerate(opts))
         f["format_lines"] = "\n".join(f"Option_{i + 1}: NN%" for i in range(len(opts)))
-        vals, raws = run_parallel(llm, models, prompts.MULTIPLE_CHOICE.format(**f),
-                                  lambda t: agg.parse_multiple_choice(t, opts))
+        vals, raws = run(llm, models, prompts.MULTIPLE_CHOICE.format(**f),
+                         lambda t: agg.parse_multiple_choice(t, opts))
         if not vals:
             return None
         probs = agg.combine_multiple_choice(vals)
@@ -190,8 +223,8 @@ def forecast_question(q, llm, c, news=None):
             bounds.append(f"The outcome cannot be higher than {hi}.")
         f["bounds"] = " ".join(bounds)
         f["format_lines"] = "\n".join(f"Percentile {p}: X" for p in PCTS)
-        vals, raws = run_parallel(llm, models, prompts.NUMERIC.format(**f),
-                                  lambda t: agg.parse_percentiles(t, PCTS))
+        vals, raws = run(llm, models, prompts.NUMERIC.format(**f),
+                         lambda t: agg.parse_percentiles(t, PCTS))
         if not vals:
             return None
         pct = agg.combine_percentiles(vals)

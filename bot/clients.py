@@ -149,7 +149,23 @@ class OpenRouter:
             return self._send({**body, "model": rest[0], "models": rest[:3]})
         return self._send(body)
 
-    def _send(self, body):
+    def turn(self, model, messages, tools=None):
+        """One agent turn: returns the assistant message, which may contain tool calls."""
+        body = {"model": model, "temperature": 0.5, "max_tokens": self.max_tokens,
+                "messages": messages, "usage": {"include": True}}
+        if self.reasoning:
+            body["reasoning"] = self.reasoning
+        if tools:
+            body["tools"] = tools
+        for attempt in range(3):  # agent runs use one model, so a busy provider is retried
+            try:
+                return self._send(body, full=True)
+            except RuntimeError as e:
+                if self.exhausted or attempt == 2 or "upstream" not in str(e):
+                    raise
+                time.sleep(self.busy_wait)
+
+    def _send(self, body, full=False):
         self.calls += 1
         try:
             r = _request(OPENROUTER, method="POST", headers=self.h, body=body, retries=self.retries,
@@ -165,4 +181,6 @@ class OpenRouter:
         self.busy = 0
         self.cost += float((r.get("usage") or {}).get("cost") or 0)
         msg = r["choices"][0]["message"]
+        if full:
+            return msg
         return msg.get("content") or ""

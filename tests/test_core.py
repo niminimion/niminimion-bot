@@ -2,6 +2,7 @@ import random
 import unittest
 
 from bot import aggregate as agg
+from bot import agent
 from bot import main as botmain
 from bot.cdf import build_cdf, validate_cdf, nominal_to_loc, loc_to_nominal
 
@@ -302,6 +303,63 @@ class TolerantParsing(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ScriptedLLM:
+    def __init__(self, replies):
+        self.replies, self.seen, self.calls = list(replies), [], 0
+
+    def turn(self, model, messages, tools=None):
+        self.calls += 1
+        self.seen.append((list(messages), tools))
+        return self.replies.pop(0)
+
+
+def tool_call(name, args):
+    return {"content": "", "tool_calls": [{"id": "x", "function": {"name": name, "arguments": args}}]}
+
+
+class Agent(unittest.TestCase):
+    def setUp(self):
+        self.real = agent.tools.run_tool
+        agent.tools.run_tool = lambda name, args: f"result of {name}"
+
+    def tearDown(self):
+        agent.tools.run_tool = self.real
+
+    def test_searches_then_answers(self):
+        llm = ScriptedLLM([tool_call("web_search", '{"query": "cpi"}'), {"content": "Probability: 30%"}])
+        value, _, trail = agent.run(llm, "m", "q", agg.parse_binary)
+        self.assertAlmostEqual(value, 0.30)
+        self.assertEqual(trail, ["web_search: cpi"])
+        self.assertEqual(llm.seen[1][0][-1]["content"], "result of web_search")
+
+    def test_endless_search_is_stopped(self):
+        llm = ScriptedLLM([tool_call("web_search", '{"query": "a"}')] * 3 + [{"content": "Probability: 5%"}])
+        value, _, _ = agent.run(llm, "m", "q", agg.parse_binary, max_turns=5)
+        self.assertAlmostEqual(value, 0.05)
+        self.assertIsNone(llm.seen[3][1])  # no tools offered in the last turns
+
+    def test_unreadable_answer_gets_one_more_chance(self):
+        llm = ScriptedLLM([{"content": "hmm"}, {"content": "Probability: 60%"}])
+        self.assertAlmostEqual(agent.run(llm, "m", "q", agg.parse_binary)[0], 0.60)
+
+    def test_bad_arguments_do_not_crash(self):
+        llm = ScriptedLLM([tool_call("read_page", "not json"), {"content": "Probability: 60%"}])
+        self.assertAlmostEqual(agent.run(llm, "m", "q", agg.parse_binary)[0], 0.60)
+
+
+class Tools(unittest.TestCase):
+    def test_internal_addresses_are_refused(self):
+        for u in ("http://127.0.0.1/", "http://169.254.169.254/latest", "http://[::1]/",
+                  "file:///etc/passwd", "http://10.0.0.1/"):
+            with self.assertRaises(ValueError):
+                agent.tools.check_public(u)
+
+    def test_html_to_text(self):
+        t = agent.tools.html_to_text("<script>x</script><table><tr><td>CPI</td><td>3.1&nbsp;%</td></tr></table>")
+        self.assertIn("CPI | 3.1 %", t)
+        self.assertNotIn("x<", t)
 
 
 class RunLimits(unittest.TestCase):
