@@ -9,7 +9,7 @@ concurrency:
 jobs:
   forecast:
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 60   # one question can take up to ~29 min when every free model is slow
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -24,5 +24,7 @@ jobs:
           LLM_MODE: ${{ vars.LLM_MODE }}         # empty -> auto (free tier key -> ':free' models only)
           FORECAST_MODELS: ${{ vars.FORECAST_MODELS }}
           RESEARCH_MODEL: ${{ vars.RESEARCH_MODEL }}
+          MAX_RUN_MINUTES: "28"   # start no new question after this
+          PYTHONUNBUFFERED: "1"   # keep the log if the job is killed
           MAX_RUN_COST_USD: ${{ vars.MAX_RUN_COST_USD || '3' }}
         run: python -m bot.main

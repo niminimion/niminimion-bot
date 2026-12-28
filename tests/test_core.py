@@ -304,6 +304,18 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class RunLimits(unittest.TestCase):
+    def test_time_limit(self):
+        self.assertFalse(botmain.out_of_time({"max_minutes": 0}, 0, 1e6))
+        self.assertFalse(botmain.out_of_time({"max_minutes": 28}, 0, 1000))
+        self.assertTrue(botmain.out_of_time({"max_minutes": 28}, 0, 28 * 60))
+
+    def test_closing_soonest_first(self):
+        posts = [{"id": 1}, {"id": 2, "question": {"scheduled_close_time": "2027-01-02T00:00:00Z"}},
+                 {"id": 3, "question": {"scheduled_close_time": "2027-01-01T00:00:00Z"}}]
+        self.assertEqual([p["id"] for p in botmain.closing_first(posts)], [3, 2, 1])
+
+
 class FakeNews:
     def latest(self, query, n=8, hours_back=48):
         return "Reuters: big news happened."

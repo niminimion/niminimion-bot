@@ -11,6 +11,7 @@ import concurrent.futures as cf
 import datetime as dt
 import os
 import sys
+import time
 import traceback
 
 from . import aggregate as agg
@@ -59,6 +60,9 @@ def cfg():
         "dry_run": env("DRY_RUN", "0") == "1",
         "skip_done": env("SKIP_ALREADY_FORECAST", "1") == "1",
         "max_questions": int(env("MAX_QUESTIONS", "15")),
+        # Do not start another question after this many minutes (0 = no limit), so the
+        # run ends by itself before the job time limit kills it.
+        "max_minutes": float(env("MAX_RUN_MINUTES", "0")),
         "max_cost": float(env("MAX_RUN_COST_USD", "5")),
     }
 
@@ -224,6 +228,16 @@ def already_forecast(post):
         return False
 
 
+def closing_first(posts):
+    """Questions that close soonest go first; unknown closing times go last."""
+    return sorted(posts, key=lambda p: (p.get("question") or {}).get("scheduled_close_time")
+                  or p.get("scheduled_close_time") or "9999")
+
+
+def out_of_time(c, started, now):
+    return c["max_minutes"] > 0 and now - started >= c["max_minutes"] * 60
+
+
 def finish(done):
     """Smoke test only: a run without a single forecast must show up as a failure."""
     if done == 0 and env("REQUIRE_FORECAST") == "1":
@@ -231,6 +245,7 @@ def finish(done):
 
 
 def main():
+    started = time.monotonic()
     c = cfg()
     token, key = env("METACULUS_TOKEN"), env("OPENROUTER_API_KEY")
     if not token or not key:
@@ -254,12 +269,13 @@ def main():
     print(f"models={c['forecast_models']} research={c['research_model']} asknews={news is not None}")
     done = 0
     for t in c["tournaments"]:
-        posts = mc.open_posts(t)
+        posts = closing_first(mc.open_posts(t))
         print(f"[{t}] {len(posts)} open posts")
         for p in posts:
             if (done >= c["max_questions"] or llm.cost >= c["max_cost"]
-                    or getattr(llm, "exhausted", False)):
-                print(f"stop: done={done} cost=${llm.cost:.2f} calls={getattr(llm, 'calls', 0)}"
+                    or getattr(llm, "exhausted", False)
+                    or out_of_time(c, started, time.monotonic())):
+                print(f"stop: minutes={(time.monotonic() - started) / 60:.0f} done={done} cost=${llm.cost:.2f} calls={getattr(llm, 'calls', 0)}"
                       f" exhausted={getattr(llm, 'exhausted', False)}")
                 return finish(done)
             if not p.get("question"):
