@@ -39,6 +39,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     needs: unit
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -53,5 +54,6 @@ jobs:
           SKIP_ALREADY_FORECAST: "0"
           MAX_QUESTIONS: "3"
           REQUIRE_FORECAST: "1"
+          PYTHONUNBUFFERED: "1"
           MAX_RUN_COST_USD: "1"
         run: python -m bot.main

@@ -14,6 +14,19 @@ OPENROUTER_KEY = "https://openrouter.ai/api/v1/key"
 UA = "niminimion-forecast-bot/0.1 (+https://www.metaculus.com/futureeval/)"
 
 
+def _read(r, deadline):
+    """Read a response with a wall-clock limit: the socket timeout alone never fires
+    while a server keeps sending keep-alive bytes."""
+    parts = []
+    while True:
+        if time.monotonic() > deadline:
+            raise TimeoutError("upstream response took too long")
+        part = r.read1(65536)
+        if not part:
+            return b"".join(parts)
+        parts.append(part)
+
+
 def _request(url, *, method="GET", headers=None, body=None, timeout=300, retries=4):
     data = json.dumps(body).encode() if body is not None else None
     h = {"User-Agent": UA, "Accept": "application/json"}
@@ -25,7 +38,7 @@ def _request(url, *, method="GET", headers=None, body=None, timeout=300, retries
         req = urllib.request.Request(url, data=data, headers=h, method=method)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
-                raw = r.read()
+                raw = _read(r, time.monotonic() + timeout)
                 return json.loads(raw) if raw else {}
         except urllib.error.HTTPError as e:
             msg = e.read().decode(errors="replace")[:1500]
@@ -36,7 +49,7 @@ def _request(url, *, method="GET", headers=None, body=None, timeout=300, retries
                 continue
             raise last
         except (urllib.error.URLError, TimeoutError) as e:
-            last = e
+            last = RuntimeError(f"{method} {url} -> upstream timeout or network error: {e}")
             time.sleep(5 * 2 ** attempt)
     raise last
 
@@ -132,7 +145,8 @@ class OpenRouter:
     def _send(self, body):
         self.calls += 1
         try:
-            r = _request(OPENROUTER, method="POST", headers=self.h, body=body, retries=self.retries)
+            r = _request(OPENROUTER, method="POST", headers=self.h, body=body, retries=self.retries,
+                         timeout=180)
         except RuntimeError as e:
             if " 429" in str(e) or "upstream" in str(e):
                 # A busy upstream provider is temporary; the account's own daily cap is

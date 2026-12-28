@@ -233,6 +233,13 @@ class FreeFallback(unittest.TestCase):
         self.assertEqual(chains[1], ["d:free", "a:free", "b:free"])
         self.assertFalse(self.llm.exhausted)
 
+    def test_keepalive_bytes_cannot_hang_a_request(self):
+        class Drip:
+            def read1(self, n):
+                return b" "
+        with self.assertRaises(TimeoutError):
+            self.clients._read(Drip(), self.clients.time.monotonic() + 0.05)
+
     def test_user_id_hidden_in_errors(self):
         import io
         import urllib.error
