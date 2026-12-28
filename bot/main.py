@@ -38,6 +38,10 @@ FREE_FALLBACKS = ["z-ai/glm-5.3:free", "prime-intellect/intellect-4:free",
                   "google/gemma-4-31b-it:free", "google/gemma-4-26b-a4b-it:free"]
 FREE_TOURNAMENTS = ["33232", "minibench"]  # Spring 2027 season first (opens 2027-01-25)
 FREE_MAX_QUESTIONS = 10
+# The free key allows 50 model calls a day. Before the season MiniBench gets shorter runs so that
+# all its questions fit; once the season opens the whole allowance goes to the season.
+SEASON_START = "2027-01-25"
+MINIBENCH_TURNS = 6
 
 
 def env(name, default=""):
@@ -269,6 +273,16 @@ def closing_first(posts):
                   or p.get("scheduled_close_time") or "9999")
 
 
+def free_plan(tournaments, turns, today):
+    """[(tournament, agent turns)] for free mode."""
+    return [(t, min(turns, MINIBENCH_TURNS) if t == "minibench" else turns)
+            for t in tournaments if t != "minibench" or today < SEASON_START]
+
+
+def is_practice(post):
+    return (post.get("title") or (post.get("question") or {}).get("title") or "").startswith("[PRACTICE]")
+
+
 def out_of_time(c, started, now):
     return c["max_minutes"] > 0 and now - started >= c["max_minutes"] * 60
 
@@ -303,7 +317,10 @@ def main():
     news = AskNews(env("ASKNEWS_API_KEY")) if env("ASKNEWS_API_KEY") else None
     print(f"models={c['forecast_models']} research={c['research_model']} asknews={news is not None}")
     done = 0
-    for t in c["tournaments"]:
+    plan = [(t, c["agent_turns"]) for t in c["tournaments"]]
+    if mode == "free" and not c["tournaments_set"]:
+        plan = free_plan(c["tournaments"], c["agent_turns"], dt.date.today().isoformat())
+    for t, c["agent_turns"] in plan:
         try:
             posts = closing_first(mc.open_posts(t))
         except RuntimeError as e:  # one unavailable tournament must not stop the others
@@ -319,6 +336,8 @@ def main():
                 return finish(done)
             if not p.get("question"):
                 continue  # group/conditional posts are not supported
+            if t not in SAFE_TEST_TOURNAMENTS and is_practice(p):
+                continue  # not scored; keep the free calls for real questions
             try:
                 post = mc.post(p["id"])
                 q = post["question"]

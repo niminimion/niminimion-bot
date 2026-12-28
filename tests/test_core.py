@@ -196,6 +196,18 @@ class FreeMode(unittest.TestCase):
         self.assertFalse(News.called)
 
 
+class FreePlan(unittest.TestCase):
+    def test_minibench_is_short_and_stops_when_season_opens(self):
+        ts = ["33232", "minibench"]
+        self.assertEqual(botmain.free_plan(ts, 10, "2027-01-24"), [("33232", 10), ("minibench", 6)])
+        self.assertEqual(botmain.free_plan(ts, 10, "2027-01-25"), [("33232", 10)])
+
+    def test_practice_questions_are_recognised(self):
+        self.assertTrue(botmain.is_practice({"title": "[PRACTICE] x"}))
+        self.assertTrue(botmain.is_practice({"question": {"title": "[PRACTICE] x"}}))
+        self.assertFalse(botmain.is_practice({"title": "Will x happen?"}))
+
+
 class FreeFallback(unittest.TestCase):
     def setUp(self):
         from bot import clients
