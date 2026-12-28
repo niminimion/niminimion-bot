@@ -36,7 +36,7 @@ FREE_FORECAST_MODELS = ["z-ai/glm-5.3:free", "prime-intellect/intellect-4:free",
 FREE_FALLBACKS = ["z-ai/glm-5.3:free", "prime-intellect/intellect-4:free",
                   "recursive/flint-v1.1:free", "nvidia/nemotron-3-ultra-550b-a55b:free",
                   "google/gemma-4-31b-it:free", "google/gemma-4-26b-a4b-it:free"]
-FREE_TOURNAMENTS = ["minibench"]
+FREE_TOURNAMENTS = ["33232", "minibench"]  # Spring 2027 season first (opens 2027-01-25)
 FREE_MAX_QUESTIONS = 10
 
 
@@ -304,7 +304,11 @@ def main():
     print(f"models={c['forecast_models']} research={c['research_model']} asknews={news is not None}")
     done = 0
     for t in c["tournaments"]:
-        posts = closing_first(mc.open_posts(t))
+        try:
+            posts = closing_first(mc.open_posts(t))
+        except RuntimeError as e:  # one unavailable tournament must not stop the others
+            print(f"[{t}] could not list questions: {e}")
+            continue
         print(f"[{t}] {len(posts)} open posts")
         for p in posts:
             if (done >= c["max_questions"] or llm.cost >= c["max_cost"]

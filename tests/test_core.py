@@ -168,7 +168,7 @@ class FreeMode(unittest.TestCase):
     def test_free_defaults(self):
         c = botmain.apply_free_mode(self.cfg())
         self.assertTrue(all(m.endswith(":free") for m in [c["research_model"], *c["forecast_models"]]))
-        self.assertEqual(c["tournaments"], ["minibench"])
+        self.assertEqual(c["tournaments"], ["33232", "minibench"])
         self.assertLessEqual(c["max_questions"] * (1 + len(c["forecast_models"])), 50)
 
     def test_free_refuses_paid_override(self):
