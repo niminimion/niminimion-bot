@@ -200,6 +200,7 @@ class FreeFallback(unittest.TestCase):
         self.clients, self.orig = clients, clients._request
         self.llm = clients.OpenRouter("k")
         self.llm.fallbacks = ["a:free", "b:free", "c:free", "d:free"]
+        self.llm.busy_wait = 0
 
     def tearDown(self):
         self.clients._request = self.orig
@@ -218,6 +219,29 @@ class FreeFallback(unittest.TestCase):
         self.clients._request = f
         self.assertEqual(self.llm.chat("b:free", "x"), "ok")
         self.assertEqual(seen["models"], ["b:free", "a:free", "c:free"])
+
+    def test_retry_starts_with_untried_model(self):
+        chains = []
+
+        def f(url, **k):
+            chains.append(k["body"]["models"])
+            if len(chains) == 1:
+                raise RuntimeError("POST u -> 404: previous 429 rate-limited upstream")
+            return {"choices": [{"message": {"content": "ok"}}]}
+        self.clients._request = f
+        self.assertEqual(self.llm.chat("a:free", "x"), "ok")
+        self.assertEqual(chains[1], ["d:free", "a:free", "b:free"])
+        self.assertFalse(self.llm.exhausted)
+
+    def test_user_id_hidden_in_errors(self):
+        import io
+        import urllib.error
+        from unittest import mock
+        err = urllib.error.HTTPError("u", 404, "x", {}, io.BytesIO(b'{"user_id":"user_3Oabcdefgh12"}'))
+        with mock.patch("urllib.request.urlopen", side_effect=err):
+            with self.assertRaises(RuntimeError) as r:
+                self.orig("https://example.invalid", retries=1)
+        self.assertNotIn("3Oabcdefgh12", str(r.exception))
 
     def test_busy_provider_stops_only_after_three(self):
         self.fail_with("POST u -> 429: temporarily rate-limited upstream")

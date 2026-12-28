@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -28,6 +29,7 @@ def _request(url, *, method="GET", headers=None, body=None, timeout=300, retries
                 return json.loads(raw) if raw else {}
         except urllib.error.HTTPError as e:
             msg = e.read().decode(errors="replace")[:1500]
+            msg = re.sub(r"user_[A-Za-z0-9]{8,}", "user_***", msg)  # Actions logs are public
             last = RuntimeError(f"{method} {url} -> {e.code}: {msg}")
             if e.code in (429, 500, 502, 503, 504):
                 time.sleep(5 * 2 ** attempt)
@@ -99,6 +101,7 @@ class OpenRouter:
         self.retries = 4
         self.max_tokens = 6000
         self.busy = 0           # consecutive "provider overloaded" failures
+        self.busy_wait = 40     # seconds before the single retry when every model is busy
 
     def key_info(self):
         """GET /api/v1/key -> {"is_free_tier": bool, "limit": ..., ...} ({} on failure)."""
@@ -114,18 +117,28 @@ class OpenRouter:
                 "messages": [{"role": "user", "content": prompt}],
                 "usage": {"include": True}}
         if self.fallbacks:
-            # https://openrouter.ai/docs/guides/routing/model-fallbacks
+            # https://openrouter.ai/docs/guides/routing/model-fallbacks (3 models at most)
             chain = [model] + [m for m in self.fallbacks if m != model]
-            body["models"] = chain[:3]
+            try:
+                return self._send({**body, "models": chain[:3]})
+            except RuntimeError as e:
+                if self.exhausted or "upstream" not in str(e):
+                    raise
+            time.sleep(self.busy_wait)
+            rest = chain[3:] + chain[:3]  # models not tried yet go first
+            return self._send({**body, "model": rest[0], "models": rest[:3]})
+        return self._send(body)
+
+    def _send(self, body):
         self.calls += 1
         try:
             r = _request(OPENROUTER, method="POST", headers=self.h, body=body, retries=self.retries)
         except RuntimeError as e:
-            if " 429" in str(e):
+            if " 429" in str(e) or "upstream" in str(e):
                 # A busy upstream provider is temporary; the account's own daily cap is
-                # not. Stop after 3 busy failures in a row to protect the daily quota.
+                # not. Stop after 6 busy failures in a row to protect the daily quota.
                 self.busy += 1
-                if "upstream" not in str(e) or self.busy >= 3:
+                if "upstream" not in str(e) or self.busy >= 6:
                     self.exhausted = True
             raise
         self.busy = 0

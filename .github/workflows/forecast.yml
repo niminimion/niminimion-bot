@@ -1,7 +1,7 @@
 name: Forecast on tournament questions
 on:
   schedule:
-    - cron: "*/20 * * * *"   # questions stay open ~3 hours; check every 20 min
+    - cron: "7,22,37,52 * * * *"   # off-peak minutes: GitHub delays or drops busy ones
   workflow_dispatch:
 concurrency:
   group: forecast

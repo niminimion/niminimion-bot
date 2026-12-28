@@ -28,8 +28,11 @@ SAFE_TEST_TOURNAMENTS = {"bot-testing-area", "32977"}
 # never cost money. OpenRouter caps such keys at 50 requests/day and 20/min
 # (https://openrouter.ai/docs/api-reference/limits); one question = 4 requests.
 FREE_RESEARCH_MODEL = "z-ai/glm-5.3:free"
-FREE_FORECAST_MODELS = ["z-ai/glm-5.3:free", "nvidia/nemotron-3-ultra-550b-a55b:free",
-                        "prime-intellect/intellect-4:free"]
+FREE_FORECAST_MODELS = ["z-ai/glm-5.3:free", "prime-intellect/intellect-4:free",
+                        "google/gemma-4-31b-it:free"]
+# Backups from other providers, so one overloaded provider does not stop a question.
+FREE_FALLBACKS = FREE_FORECAST_MODELS + ["recursive/flint-v1.1:free",
+                                         "google/gemma-4-26b-a4b-it:free"]
 FREE_TOURNAMENTS = ["minibench"]
 FREE_MAX_QUESTIONS = 10
 
@@ -241,8 +244,8 @@ def main():
     mode = resolve_mode(c, llm.key_info())
     if mode == "free":
         apply_free_mode(c)
-        llm.fallbacks = list(FREE_FORECAST_MODELS)
-        llm.retries = 2          # failed attempts may count toward the 50/day cap
+        llm.fallbacks = list(FREE_FALLBACKS)
+        llm.retries = 1          # failed attempts may count toward the 50/day cap
         llm.max_tokens = 16000   # these models spend tokens on reasoning first
     print(f"llm_mode={mode}")
     news = AskNews(env("ASKNEWS_API_KEY")) if env("ASKNEWS_API_KEY") else None
